@@ -1,68 +1,87 @@
-# Multi-User Chat System (Project 02)
+Remote File Processing System (Project 03)
 
-A multi-user TCP chat server I wrote in Python. It comes with a console client, an optional relay, and a WebSocket page for live monitoring.
+A file processing system I wrote in Python. It has a Flask REST API, a raw TCP file transfer server, a separate RPC worker, a console client, and a WebSocket page for live monitoring.
 
-The chat messages themselves are in Turkish, this README is in English.
+Requirements
+Python 3 and Flask for the REST API:
+pip install flask
+Everything else uses the standard library (socket, threading, hashlib, json, struct, base64, datetime, os).
 
-## Requirements
+Files
 
-Python 3 and `websocket-server` for the monitoring part:
+api_server.py: the main server. It runs the Flask API on port 5000, the TCP file server on port 5001, and the WebSocket monitor on port 5003. It also keeps track of job states and writes the server log.
 
-```
-pip install websocket-server
-```
+rpc_worker.py: the worker on port 5002. It receives RPC requests from the server, runs text_report or csv_summary on the uploaded file, and saves the JSON report.
 
-Everything else uses the standard library (`socket`, `threading`, `datetime`, `time`).
+client.py: the console client. It creates a job, uploads the file over TCP, starts the worker, polls until the job finishes, and downloads the report.
 
-## Files
+protocol.py: shared helper functions for 4-byte length-prefixed JSON messages and streaming files over sockets.
 
-- `chat_server.py`: the server. It starts one thread per client, passes messages along, applies the rate limit, writes the log and sends the live numbers over WebSocket.
-- `chat_client.py`: the console client. It connects to the server or to the relay.
-- `relay.py`: the relay for T07. It accepts a client, puts a `*` in front of the nickname and forwards the traffic to the main server.
-- `frontend.html`: the live monitoring page (active users, message count, logs).
-- `sohbet_kayitlari.txt`: the log file written by the server.
+monitor.html: the live monitoring page (total, active, completed, failed counts and event log).
 
-## How to run
+data/server.log: the log file written by the server.
 
-1. Start the server with `python chat_server.py`. Press Enter for the IP, use 1903 for the chat port and 2182 for the WebSocket port. The console prints the `ws://IP:2182` address.
-2. Open `frontend.html` in a browser, type that address and click Bağlan. Open it before the clients connect, because the page only shows events that happen after it connects.
-3. Start a client with `python chat_client.py`, then enter the server IP, port 1903 and a nickname.
-4. Relay (optional): run `python relay.py`, enter the IP and port of the main server, then the relay port (2003). Connect the client to the relay port instead of the server port and you get a name like `*Rohat`.
+How to run
 
-## Commands
+Start the worker with python rpc_worker.py. It listens on 127.0.0.1:5002 by default.
 
-- Plain text goes to everyone.
-- `/msg name message` goes only to that user. It does not work with names that contain spaces, because the command is split on spaces.
-- `/liste` shows who is connected.
-- `cikis` leaves the chat.
+Start the main server with python api_server.py. It starts the REST API on 5000, TCP file transfer on 5001, and WebSocket on 5003.
 
-## Rules
+Open monitor.html in a browser if you want to watch the jobs live. It connects to ws://127.0.0.1:5003 automatically.
 
-- If a nickname is already taken, a number is added to the end (`Rohat`, `Rohat1`, `Rohat2`). Empty nicknames and nicknames starting with `*` are rejected. A `*` is only possible through the relay.
-- Messages longer than 500 characters are rejected.
-- More than 5 messages in 10 seconds mutes the user for 15 seconds. If the user keeps writing while muted, the remaining time is shown.
-- When a client leaves or its connection drops, the server removes it from the list and tells the others.
+Run the client in a third terminal:
 
-## Protocol
+python client.py --list to see the supported operations.
 
-Every message is one line ending with `\n`. A client registers with `NICK:name`, and the relay sends `RELAY_NICK:*name`. The server answers with `OK:name` or `HATA:...`. When the user types `cikis`, the client sends `EXIT` to the server. The packet sent to the monitoring page looks like `active|total|log`. Log lines can also contain `|`, so the page only splits on the first two of them.
+python client.py --op text_report --file ornek.txt for a text file.
 
-## Log file
+python client.py --op csv_summary --file ornek_utf8.csv for a CSV file.
 
-Each line looks like `[date time] TYPE: ...`. The types are `SERVER`, `BAGLANTI`, `PUBLIC`, `PRIVATE`, `HATA`, `RATE_LIMIT`, `CIKIS` and `AYRILMA`.
+Endpoints
 
-## Tests
+GET /api/operations shows the supported operations and their file extensions.
 
+POST /api/jobs creates a new job in WAITING_FOR_UPLOAD state.
+
+GET /api/jobs/<job_id> returns the current status of the job.
+
+POST /api/jobs/<job_id>/run sends the job to the RPC worker in a background thread.
+
+GET /api/jobs/<job_id>/result returns the JSON report once the job is COMPLETED.
+
+Rules
+
+Only .txt files are accepted for text_report and .csv files for csv_summary.
+
+Files larger than 10 MiB are rejected on upload.
+
+Every upload and download checks the SHA-256 hash. If it does not match, the file is rejected.
+
+A job cannot be run before its file is uploaded (returns HTTP 409).
+
+If a client disconnects in the middle of an upload, the partial file is deleted and the job stays in WAITING_FOR_UPLOAD.
+
+Protocol
+TCP messages between the client, server, and worker use a 4-byte big-endian length prefix followed by a UTF-8 JSON object. For UPLOAD and DOWNLOAD, the raw file bytes come right after the JSON header. The WebSocket server on port 5003 does a standard RFC 6455 handshake and pushes JSON packets with the current stats and event details whenever a job state changes.
+
+Log file
+Each line in data/server.log looks like [date time] [SERVER] [job_id] .... It records server startup, job creation, uploads, downloads, errors, and mid-upload disconnects.
+
+Tests
 Screenshots:
 
-- Test1.png (T01): Normal chat between Rohat Sarıgül and Ali on 1903, clock and user list working.
-- Test2.png (T02): Ali DMing Veli with /msg. First it errors out since Veli isn't there yet, then Veli joins and gets it while Rohat Sarıgül sees nothing.
-- Test3_1.png, Test3_2.png, Test3_3.png (T03): Picking the same name gives Rohat1 and Rohat2. The other two pics are for *Rohat and blank name errors.
-- Test4.png (T04): Leaving with cikis and checking /liste to see if the server still runs fine.
-- Test5.png (T05): Spamming over 5 texts in 10s, Rohat1 gets a 15s mute.
-- Test6_1.png & Test6_2.png (T06): Browser page on 2182 counting messages live, plus the txt log.
-- Test7.png (T07): Joining over 2003 relay to get the *Rohat tag and quitting.
+T01.png (T01): Listing operations with GET /api/operations and creating a job in WAITING_FOR_UPLOAD state.
 
-## Known issue
+T02.png (T02): Uploading ornek.txt over TCP (READY), starting the job (PROCESSING), polling until COMPLETED, and getting the result.
 
-When the user types `cikis`, the client sends `EXIT` to the server, but the server only recognizes the word `cikis` as an exit command. Because of that, `EXIT` is broadcast like a normal message and no `CIKIS` line is written to the log. The user is still removed from the list when the connection closes, and an `AYRILMA` line is written.
+T03.png (T03): Running both text_report and csv_summary across the worker, server, and client terminals.
+
+T04.png (T04): Printing the downloaded csv_summary.json file to check that it matches the REST result.
+
+T05.png (T05): Testing invalid requests (unknown operation, missing job, wrong extension, bad REST JSON, run before upload, >10 MiB file, wrong SHA-256, bad TCP JSON) and checking that the server still returns HTTP 200.
+
+T06.png (T06): Running two clients at the same time in two windows. Both finish with different job IDs and download their own reports.
+
+T07.png (T07): Closing the TCP connection mid-upload. The partial file is removed, the job stays WAITING_FOR_UPLOAD, the disconnect is logged in data/server.log, and the server stays up.
+
+T08.png (T08): Bonus WebSocket page (monitor.html) on port 5003 showing live counters and events while two jobs run.
